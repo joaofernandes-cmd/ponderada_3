@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RSSI · ESP32</title>
+<style>
+  :root{
+    --bg:#0f1216; --panel:#171b21; --line:#262c35; --text:#e6e9ee; --muted:#8a94a3;
+    --ok:#3ecf8e; --warn:#f5a524; --bad:#f2555a; --accent:#5aa9ff;
+    --g0:#f5a524; --g1:#2dd4bf; --g2:#a78bfa; --g3:#5aa9ff;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  header{display:flex;align-items:center;gap:18px;padding:14px 22px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+  h1{font-size:16px;margin:0;font-weight:600;letter-spacing:.2px}
+  h1 small{color:var(--muted);font-weight:400;margin-left:6px;font-family:var(--mono);font-size:12px}
+  .pill{display:inline-flex;align-items:center;gap:7px;padding:4px 10px;border-radius:99px;background:var(--panel);border:1px solid var(--line);font-size:12px;color:var(--muted)}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
+  .pill.ok .dot{background:var(--ok);box-shadow:0 0 8px var(--ok)} .pill.ok{color:var(--text)}
+  .pill.bad .dot{background:var(--bad);box-shadow:0 0 8px var(--bad)} .pill.bad{color:var(--bad);border-color:#5a2427}
+  .spacer{flex:1}
+  .big{display:flex;align-items:baseline;gap:8px;font-family:var(--mono)}
+  .big b{font-size:34px;font-weight:600;line-height:1}
+  .big span{color:var(--muted);font-size:12px}
+  main{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px;padding:16px 22px}
+  @media (max-width:1050px){main{grid-template-columns:1fr}}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}
+  .card h2{font-size:12px;text-transform:uppercase;letter-spacing:.8px;color:var(--muted);margin:0 0 10px;font-weight:600}
+  .chartwrap{position:relative;height:440px}
+  canvas{width:100%;height:100%;display:block}
+  .toolbar{display:flex;gap:6px;align-items:center;margin-bottom:10px;flex-wrap:wrap}
+  button{font:inherit;font-size:12px;color:var(--text);background:#1f252d;border:1px solid var(--line);border-radius:7px;padding:6px 10px;cursor:pointer}
+  button:hover{border-color:#3a4350}
+  button.on{background:#28313c;border-color:var(--accent);color:#fff}
+  .groups{display:grid;gap:12px}
+  .group{border-left:3px solid var(--c);padding-left:10px}
+  .group .t{font-size:12px;color:var(--muted);margin-bottom:6px}
+  .group .b{display:flex;gap:6px;flex-wrap:wrap}
+  .group button.on{border-color:var(--c);background:color-mix(in srgb,var(--c) 22%,#1f252d)}
+  table{width:100%;border-collapse:collapse;font-size:12.5px}
+  th,td{text-align:right;padding:5px 6px;border-bottom:1px solid var(--line);font-family:var(--mono)}
+  th:first-child,td:first-child{text-align:left;font-family:inherit}
+  th{color:var(--muted);font-weight:500}
+  tr.grp td{color:var(--muted);font-family:inherit;font-size:11.5px;padding-top:10px;border-bottom:none}
+  .delta{color:var(--accent)} .few{color:var(--warn)}
+  #log{max-height:260px;overflow:auto;font-family:var(--mono);font-size:12px}
+  #log div{padding:3px 0;border-bottom:1px dashed var(--line)}
+  #log .bad{color:var(--bad)} #log .ok{color:var(--ok)} #log .info{color:var(--muted)} #log .cond{color:var(--accent)}
+  .side{display:grid;gap:16px;align-content:start}
+  .bottom{display:grid;grid-template-columns:1fr 1fr;gap:16px;grid-column:1/-1}
+  @media (max-width:1050px){.bottom{grid-template-columns:1fr}}
+  #banner{display:none;margin:0 22px;margin-top:12px;padding:10px 14px;border-radius:8px;background:#3a1517;border:1px solid #6b2a2e;color:#ffb3b5;font-weight:500}
+  .hint{color:var(--muted);font-size:12px;margin-top:8px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Intensidade do sinal Wi-Fi <small id="meta">ESP #—</small></h1>
+  <span id="pBroker" class="pill"><span class="dot"></span><span>broker: —</span></span>
+  <span id="pData" class="pill"><span class="dot"></span><span>aguardando dados</span></span>
+  <span class="spacer"></span>
+  <div class="big"><b id="now">—</b><span>dBm<br><span id="qual">—</span></span></div>
+</header>
+<div id="banner"></div>
+
+<main>
+  <section class="card">
+    <div class="toolbar">
+      <h2 style="margin:0 10px 0 0">RSSI × tempo</h2>
+      <button data-win="120000">2 min</button>
+      <button data-win="300000" class="on">5 min</button>
+      <button data-win="600000">10 min</button>
+      <button data-win="0">Tudo</button>
+      <span class="spacer" style="flex:1"></span>
+      <button id="csv">Exportar CSV</button>
+    </div>
+    <div class="chartwrap"><canvas id="chart"></canvas></div>
+    <div class="hint">Cada ponto = uma amostra publicada pelo ESP. Faixas coloridas = condição de teste marcada ao lado. Faixa vermelha hachurada = interrupção das publicações.</div>
+  </section>
+
+  <aside class="side">
+    <section class="card">
+      <h2>Condição de teste atual</h2>
+      <div class="groups" id="groups"></div>
+      <div style="margin-top:12px"><button id="none">Sem condição (pausa / transição)</button></div>
+      <div class="hint">Clique na condição <b>antes</b> de mudar a montagem e espere ≥ 5 amostras.</div>
+    </section>
+  </aside>
+
+  <div class="bottom">
+    <section class="card">
+      <h2>Comparações (média por condição)</h2>
+      <table id="stats"></table>
+    </section>
+    <section class="card">
+      <h2>Eventos</h2>
+      <div id="log"></div>
+    </section>
+  </div>
+</main>
+
+<script>
+// ── Condições do barema ────────────────────────────────────────────
+const GROUPS = [
+  {title:"1 · Blindagem (recipiente metalizado)", color:"--g0", keys:[
+    ["fora","Fora (antes)"],["dentro","Dentro do recipiente"],["depois","Fora (depois)"]]},
+  {title:"2 · Mãos sobre a antena", color:"--g1", keys:[["descoberta","Descoberta"],["maos","Coberta c/ mãos"]]},
+  {title:"3 · Orientação da antena", color:"--g2", keys:[["vertical","Vertical"],["horizontal","Horizontal"]]},
+  {title:"4 · Distância do roteador", color:"--g3", keys:[["perto","Perto"],["longe","Longe"]]},
+];
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const COND = {};
+GROUPS.forEach((g,gi)=>g.keys.forEach(([k,l],i)=>COND[k]={label:l,group:gi,idx:i,color:css(g.color)}));
+
+// ── Estado ─────────────────────────────────────────────────────────
+const S = {samples:[], conds:[], gaps:[], openGap:null, cur:null, interval:5000,
+           lastTs:null, lastSeq:null, lastUp:null, lastRc:null, win:300000, broker:"—", cfg:{}};
+const gapMs = () => S.interval*2.5;
+const fmt = ts => new Date(ts).toLocaleTimeString("pt-BR");
+const qual = r => r>=-55?"excelente":r>=-67?"bom":r>=-75?"razoável":r>=-85?"fraco":"muito fraco";
+
+function log(ts, cls, msg){
+  const d=document.createElement("div"); d.className=cls; d.textContent=`${fmt(ts)}  ${msg}`;
+  const L=document.getElementById("log"); L.prepend(d); while(L.children.length>300) L.lastChild.remove();
+}
+
+// ── Processamento de eventos ───────────────────────────────────────
+function handle(ev, replay){
+  if(ev.type==="init"){
+    S.cfg=ev.config; S.interval=ev.config.interval||5000;
+    document.getElementById("meta").textContent=`ESP #${ev.config.device} · ${ev.config.topic}${ev.config.demo?" · DEMO":""}`;
+    Object.assign(S,{samples:[],conds:[],gaps:[],openGap:null,lastTs:null,lastSeq:null,lastUp:null,lastRc:null});
+    document.getElementById("log").innerHTML="";
+    ev.history.forEach(e=>handle(e,true));
+    S.cur=ev.cond; setBroker(ev.broker); renderButtons(); renderStats();
+    const ls=S.samples[S.samples.length-1]; if(ls){document.getElementById("now").textContent=ls.rssi;document.getElementById("qual").textContent=qual(ls.rssi);}
+    return;
+  }
+  if(ev.type==="broker"){ setBroker(ev.state); log(ev.ts, ev.state.startsWith("conectado")?"ok":"bad", `Dashboard ↔ broker: ${ev.state}`); return; }
+  if(ev.type==="condition"){
+    S.cur=ev.cond; S.conds.push({ts:ev.ts,cond:ev.cond});
+    log(ev.ts,"cond", ev.cond?`Condição → ${COND[ev.cond].label}`:"Condição → (nenhuma)");
+    if(!replay){renderButtons();} return;
+  }
+  if(ev.type!=="sample") return;
+  const d=ev.data, r=Number(d.rssi), ts=ev.ts;
+
+  // Interrupção / retomada
+  if(S.openGap){
+    S.openGap.end=ts; S.gaps.push(S.openGap);
+    log(ts,"ok",`RETOMADA das publicações após ${((ts-S.openGap.start)/1000).toFixed(1)} s`);
+    S.openGap=null;
+  } else if(S.lastTs && ts-S.lastTs>gapMs()){
+    S.gaps.push({start:S.lastTs,end:ts});
+    log(S.lastTs,"bad","INTERRUPÇÃO das publicações");
+    log(ts,"ok",`RETOMADA das publicações após ${((ts-S.lastTs)/1000).toFixed(1)} s`);
+  }
+  if(S.lastUp!=null && d.uptime_ms<S.lastUp) log(ts,"bad","ESP reiniciou (uptime voltou a zero)");
+  else if(S.lastRc!=null && d.reconnects>S.lastRc) log(ts,"info",`ESP reconectou ao Wi-Fi (reconnects=${d.reconnects})`);
+  if(S.lastSeq!=null && d.seq>S.lastSeq+1 && d.uptime_ms>=S.lastUp) log(ts,"info",`${d.seq-S.lastSeq-1} amostra(s) não chegaram (seq ${S.lastSeq}→${d.seq})`);
+
+  S.samples.push({ts, rssi:r, seq:d.seq, cond:ev.cond, rc:d.reconnects, up:d.uptime_ms});
+  S.lastTs=ts; S.lastSeq=d.seq; S.lastUp=d.uptime_ms; S.lastRc=d.reconnects;
+  if(!replay){
+    document.getElementById("now").textContent=r;
+    document.getElementById("qual").textContent=qual(r);
+    renderStats();
+  }
+}
+
+function setBroker(s){
+  S.broker=s; const p=document.getElementById("pBroker");
+  p.className="pill "+(s.startsWith("conectado")?"ok":"bad"); p.lastChild.textContent="broker: "+s;
+}
+
+// Verifica a cada 0,5 s se as amostras pararam de chegar
+setInterval(()=>{
+  const p=document.getElementById("pData"), b=document.getElementById("banner");
+  if(S.lastTs==null){ p.className="pill"; p.lastChild.textContent="aguardando dados"; return; }
+  const age=Date.now()-S.lastTs;
+  if(age>gapMs()){
+    if(!S.openGap){ S.openGap={start:S.lastTs,end:null}; log(S.lastTs,"bad","INTERRUPÇÃO das publicações"); }
+    p.className="pill bad"; p.lastChild.textContent=`sem dados há ${(age/1000).toFixed(0)} s`;
+    b.style.display="block"; b.textContent=`⚠ Publicações interrompidas desde ${fmt(S.lastTs)} (${(age/1000).toFixed(0)} s). Veja o Monitor Serial para o motivo.`;
+  } else {
+    p.className="pill ok"; p.lastChild.textContent=`recebendo · última há ${(age/1000).toFixed(0)} s`;
+    b.style.display="none";
+  }
+},500);
+
+// ── Botões de condição ─────────────────────────────────────────────
+function renderButtons(){
+  const G=document.getElementById("groups"); G.innerHTML="";
+  GROUPS.forEach(g=>{
+    const el=document.createElement("div"); el.className="group"; el.style.setProperty("--c",css(g.color));
+    el.innerHTML=`<div class="t">${g.title}</div><div class="b"></div>`;
+    g.keys.forEach(([k,l])=>{
+      const bt=document.createElement("button"); bt.textContent=l; if(S.cur===k) bt.className="on";
+      bt.onclick=()=>setCond(k); el.querySelector(".b").append(bt);
+    });
+    G.append(el);
+  });
+  document.getElementById("none").className = S.cur?"":"on";
+}
+function setCond(k){ fetch("/condition",{method:"POST",body:JSON.stringify({cond:k})}); }
+document.getElementById("none").onclick=()=>setCond(null);
+
+// ── Estatísticas ───────────────────────────────────────────────────
+function stat(k){
+  const v=S.samples.filter(s=>s.cond===k).map(s=>s.rssi);
+  if(!v.length) return null;
+  const m=v.reduce((a,b)=>a+b,0)/v.length;
+  return {n:v.length, mean:m, min:Math.min(...v), max:Math.max(...v)};
+}
+function renderStats(){
+  const f=x=>x==null?"—":x.toFixed(1);
+  let h="<tr><th>Condição</th><th>n</th><th>média</th><th>mín</th><th>máx</th><th>Δ média</th></tr>";
+  GROUPS.forEach(g=>{
+    h+=`<tr class="grp"><td colspan="6" style="color:${css(g.color)}">${g.title}</td></tr>`;
+    const base=stat(g.keys[0][0]);
+    g.keys.forEach(([k,l],i)=>{
+      const s=stat(k);
+      const delta=(i>0&&s&&base)?(s.mean-base.mean):null;
+      h+=`<tr><td>${l}</td><td class="${s&&s.n<5?"few":""}">${s?s.n:0}</td><td>${s?f(s.mean):"—"}</td><td>${s?s.min:"—"}</td><td>${s?s.max:"—"}</td>`+
+         `<td class="delta">${delta==null?"":(delta>0?"+":"")+delta.toFixed(1)+" dB"}</td></tr>`;
+    });
+  });
+  document.getElementById("stats").innerHTML=h+`<tr><td colspan="6" class="hint" style="font-family:inherit;text-align:left;border:none">Δ = diferença em relação à 1ª condição do grupo. n em amarelo = menos de 5 amostras.</td></tr>`;
+}
+
+// ── Gráfico (canvas puro, funciona sem internet) ───────────────────
+const cv=document.getElementById("chart"), ctx=cv.getContext("2d");
+function draw(){
+  const dpr=window.devicePixelRatio||1, W=cv.clientWidth, H=cv.clientHeight;
+  if(cv.width!==W*dpr||cv.height!==H*dpr){cv.width=W*dpr;cv.height=H*dpr;}
+  ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,W,H);
+  const L=48,R=12,T=22,B=28, pw=W-L-R, ph=H-T-B;
+  const now=Date.now();
+  const t1=now, first=S.samples.length?S.samples[0].ts:now;
+  const t0=S.win? t1-S.win : Math.min(first, t1-60000);
+  const vis=S.samples.filter(s=>s.ts>=t0);
+  let lo=-100, hi=-30;
+  if(vis.length){ const mn=Math.min(...vis.map(s=>s.rssi)), mx=Math.max(...vis.map(s=>s.rssi));
+    lo=Math.min(-90, Math.floor((mn-5)/10)*10); hi=Math.max(-30, Math.ceil((mx+5)/10)*10); }
+  const X=t=>L+(t-t0)/(t1-t0)*pw, Y=v=>T+(hi-v)/(hi-lo)*ph;
+
+  // Faixas de condição
+  const segs=[]; let cur=null, start=null;
+  const pre=S.conds.filter(c=>c.ts<t0).pop(); if(pre){cur=pre.cond;start=t0;}
+  S.conds.filter(c=>c.ts>=t0).forEach(c=>{ if(cur) segs.push([start,c.ts,cur]); cur=c.cond; start=c.ts; });
+  if(cur) segs.push([start,t1,cur]);
+  ctx.font="11px system-ui,sans-serif"; ctx.textBaseline="top";
+  segs.forEach(([a,b,k])=>{
+    const c=COND[k]; if(!c) return; const xa=Math.max(L,X(a)), xb=Math.min(L+pw,X(b));
+    ctx.fillStyle=c.color+(c.idx===1?"30":"18"); ctx.fillRect(xa,T,xb-xa,ph);
+    ctx.fillStyle=c.color; ctx.fillRect(xa,T,1.5,ph);
+    ctx.save(); ctx.beginPath(); ctx.rect(xa,0,xb-xa,T+ph); ctx.clip();
+    if(ctx.measureText(c.label).width+8<=xb-xa) ctx.fillText(c.label, xa+4, 4); ctx.restore();
+  });
+
+  // Grade e eixos
+  ctx.strokeStyle=css("--line"); ctx.fillStyle=css("--muted"); ctx.lineWidth=1;
+  ctx.textAlign="right"; ctx.textBaseline="middle";
+  for(let v=lo; v<=hi; v+=10){ const y=Y(v); ctx.beginPath(); ctx.moveTo(L,y); ctx.lineTo(L+pw,y); ctx.stroke(); ctx.fillText(v, L-6, y); }
+  ctx.save(); ctx.translate(12,T+ph/2); ctx.rotate(-Math.PI/2); ctx.textAlign="center"; ctx.fillText("RSSI (dBm)",0,0); ctx.restore();
+  const span=(t1-t0)/1000, steps=[5,10,15,30,60,120,300,600,1200,1800,3600];
+  const st=(steps.find(s=>span/s<=8)||3600)*1000;
+  ctx.textAlign="center"; ctx.textBaseline="top";
+  for(let t=Math.ceil(t0/st)*st; t<=t1; t+=st){ const x=X(t);
+    ctx.beginPath(); ctx.moveTo(x,T+ph); ctx.lineTo(x,T+ph+4); ctx.stroke(); ctx.fillText(fmt(t),x,T+ph+7); }
+
+  // Interrupções
+  const gaps=S.gaps.concat(S.openGap?[{start:S.openGap.start,end:now}]:[]);
+  gaps.forEach(g=>{
+    if(g.end<t0) return; const xa=Math.max(L,X(g.start)), xb=Math.min(L+pw,X(g.end));
+    ctx.save(); ctx.beginPath(); ctx.rect(xa,T,xb-xa,ph); ctx.clip();
+    ctx.fillStyle="rgba(242,85,90,.12)"; ctx.fillRect(xa,T,xb-xa,ph);
+    ctx.strokeStyle="rgba(242,85,90,.45)"; for(let x=xa-ph; x<xb; x+=8){ctx.beginPath();ctx.moveTo(x,T+ph);ctx.lineTo(x+ph,T);ctx.stroke();}
+    ctx.restore();
+    ctx.fillStyle=css("--bad"); ctx.textAlign="center"; ctx.textBaseline="bottom";
+    if(xb-xa>60) ctx.fillText(`interrupção ${((g.end-g.start)/1000).toFixed(0)} s`,(xa+xb)/2,T+ph-6);
+  });
+
+  // Linha + pontos
+  ctx.strokeStyle=css("--text"); ctx.lineWidth=1.8; ctx.beginPath();
+  let prev=null;
+  vis.forEach(s=>{ const x=X(s.ts), y=Y(s.rssi);
+    if(prev && s.ts-prev.ts<=gapMs()) ctx.lineTo(x,y); else ctx.moveTo(x,y); prev=s; });
+  ctx.stroke();
+  vis.forEach(s=>{ ctx.beginPath(); ctx.arc(X(s.ts),Y(s.rssi),2.8,0,7);
+    ctx.fillStyle=s.cond&&COND[s.cond]?COND[s.cond].color:css("--text"); ctx.fill(); });
+
+  if(!vis.length){ ctx.fillStyle=css("--muted"); ctx.textAlign="center"; ctx.textBaseline="middle";
+    ctx.fillText("aguardando amostras do ESP32…", L+pw/2, T+ph/2); }
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+document.querySelectorAll("[data-win]").forEach(b=>b.onclick=()=>{
+  document.querySelectorAll("[data-win]").forEach(x=>x.classList.remove("on")); b.classList.add("on"); S.win=+b.dataset.win; });
+
+// ── Exportar CSV ───────────────────────────────────────────────────
+document.getElementById("csv").onclick=()=>{
+  const rows=[["hora","timestamp_ms","seq","rssi_dbm","condicao","reconnects","uptime_ms"]]
+    .concat(S.samples.map(s=>[fmt(s.ts),s.ts,s.seq,s.rssi,s.cond?COND[s.cond].label:"",s.rc,s.up]));
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([rows.map(r=>r.join(";")).join("\n")],{type:"text/csv"}));
+  a.download=`rssi_esp${S.cfg.device||""}.csv`; a.click();
+};
+
+// ── Conexão com o servidor local (reconecta sozinho) ───────────────
+function connect(){
+  const es=new EventSource("/events");
+  es.onmessage=e=>handle(JSON.parse(e.data), false);
+  es.onerror=()=>{ setBroker("dashboard.py parado?"); };
+}
+renderButtons(); renderStats(); connect();
+</script>
+</body>
+</html>
